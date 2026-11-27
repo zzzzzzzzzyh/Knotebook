@@ -4,6 +4,8 @@ using System.Text.Json;
 using Knotebook.Application;
 using Knotebook.Core;
 using Knotebook.Infrastructure.Development;
+using Knotebook.Infrastructure.Backup;
+using Knotebook.Infrastructure.AiProviders;
 using Knotebook.Infrastructure.Persistence;
 
 var root = Directory.CreateTempSubdirectory("knotebook-foundation-");
@@ -16,7 +18,11 @@ var cases = new (string Name, Func<Task> Run)[]
     ("shared restore round trip does not replay the previous epoch", SharedRestore),
     ("concurrent restores wait for an explicit resolution", ConcurrentRestores),
     ("replacement snapshots use fresh revisions and preserve unresolved branches", RebaseSnapshot),
-    ("local imports are idempotent and multi-record writes are atomic", LocalBatches)
+    ("local imports are idempotent and multi-record writes are atomic", LocalBatches),
+    ("knowledge edits preserve source and reject topic cycles", KnowledgeFlow),
+    ("ZIP backups round trip, merge by default, and preserve data before replacement", ZipBackup),
+    ("two clients synchronize and converge after resolving", SyncFlow),
+    ("both AI adapters parse structured output and discard unrecognized topic IDs", AiFlow)
 };
 try
 {
@@ -195,6 +201,103 @@ Task LocalBatches()
     return Task.CompletedTask;
 }
 
+Task KnowledgeFlow()
+{
+    var db = NewDb();
+    var store = new KnowledgeUseCases(db, TimeProvider.System);
+    var rootTopic = new Topic(Guid.NewGuid(), null, "开发");
+    var child = new Topic(Guid.NewGuid(), rootTopic.Id, "安卓");
+    store.SaveTopic(rootTopic, null);
+    store.SaveTopic(child, null);
+    var before = store.ReadCatalog();
+    Reject<ArgumentException>(() => store.SaveTopic(rootTopic with { ParentId = child.Id },
+        before.Topics.Single(t => t.Item.Id == rootTopic.Id).RevisionId));
+    store.ImportSuggestions("完整原文", [new KnowledgeSuggestion("离线同步", "断网也能保存", child.Id, null)], false);
+    var point = store.Search("断网").Single();
+    Check(point.TopicId == child.Id && store.ReadSource(point.SourceId!.Value)?.Text == "完整原文");
+    var row = store.ReadCatalog().Points.Single();
+    store.SavePoint(row.Item with { TopicId = null }, row.RevisionId);
+    Check(store.Find(point.Id)?.TopicId is null);
+    store.DeletePoint(point.Id, store.ReadCatalog().Points.Single().RevisionId);
+    Check(store.Find(point.Id) is null);
+    return Task.CompletedTask;
+}
+
+async Task ZipBackup()
+{
+    var db = NewDb();
+    var todos = new TodoUseCases(db, TimeProvider.System);
+    var backup = new BackupUseCases(db, new ZipBackupCodec(TimeProvider.System));
+    todos.Create(TodoKind.Action, "旧备份");
+    using var file = new MemoryStream();
+    await backup.ExportAsync(file, default);
+    file.Position = 0;
+    var imported = await backup.OpenAsync(file, default);
+    todos.Create(TodoKind.Action, "新增项");
+    var expected = backup.Capture();
+    Check(backup.Preview(expected, imported, RestoreMode.Merge).Removed == 0);
+    Check(backup.Preview(expected, imported, RestoreMode.LocalReplacement).Removed == 1);
+    backup.Merge(imported);
+    backup.Merge(imported);
+    Check(todos.Read().Count == 2);
+    var recovery = Path.Combine(root.FullName, "recovery");
+    var retained = await backup.ReplaceAsync(expected, imported, RestoreMode.LocalReplacement, recovery, default);
+    Check(File.Exists(retained) && db.IsSyncPaused() && todos.Read().Single().Item.Title == "旧备份");
+    await using var preserved = File.OpenRead(retained);
+    Check((await backup.OpenAsync(preserved, default)).Revisions.Length == 2);
+    try
+    {
+        await backup.OpenAsync(new MemoryStream("not a backup"u8.ToArray()), default);
+        throw new InvalidOperationException("Invalid archive was accepted.");
+    }
+    catch (InvalidDataException) { }
+    Check(todos.Read().Single().Item.Title == "旧备份");
+}
+
+async Task SyncFlow()
+{
+    var computer = NewDb();
+    var phone = NewDb();
+    var first = new SyncUseCases(computer, TimeProvider.System);
+    var second = new SyncUseCases(phone, TimeProvider.System);
+    var cloud = new InMemoryChangeStorage();
+    var computerTasks = new TodoUseCases(computer, TimeProvider.System);
+    var phoneTasks = new TodoUseCases(phone, TimeProvider.System);
+    var item = computerTasks.Create(TodoKind.Action, "初稿");
+    var initialSync = await first.SynchronizeAsync(cloud, default);
+    Check(initialSync.Uploaded == 1);
+    await second.SynchronizeAsync(cloud, default);
+    computerTasks.Edit(item.Item.Id, computerTasks.Read().Single().RevisionId, "电脑", null);
+    phoneTasks.Edit(item.Item.Id, phoneTasks.Read().Single().RevisionId, "手机", null);
+    await first.SynchronizeAsync(cloud, default);
+    await second.SynchronizeAsync(cloud, default);
+    await first.SynchronizeAsync(cloud, default);
+    var conflict = first.Conflicts().Single();
+    Check(conflict.Versions.Heads.Length == 2);
+    var selected = conflict.Versions.Heads.Single(h =>
+        JsonSerializer.Deserialize(h.ContentJson!, KnotebookJson.Default.TodoItem)?.Title == "手机");
+    first.Resolve(conflict, selected.Id);
+    await first.SynchronizeAsync(cloud, default);
+    await second.SynchronizeAsync(cloud, default);
+    Check(first.Conflicts().Count == 0 && second.Conflicts().Count == 0);
+    Check(computerTasks.Read().Single().Item.Title == "手机" && phoneTasks.Read().Single().Item.Title == "手机");
+}
+
+async Task AiFlow()
+{
+    var existing = Guid.NewGuid();
+    using var handler = new AiProbeHandler(existing);
+    using var http = new HttpClient(handler);
+    var organizer = new ProviderAiOrganizer(http, new TestSecrets());
+    foreach (var end in new[] { (AiProvider.DeepSeek, "api.deepseek.com"), (AiProvider.OpenAI, "api.openai.com") })
+    {
+        var result = await organizer.OrganizeAsync(new AiConnection(end.Item1, "test-model"),
+            new OrganizeRequest("测试原文", [new TopicHint(existing, "已知主题")]), default);
+        Check(handler.Host == end.Item2 && result.Count == 2);
+        Check(result[0].ExistingTopicId == existing && result[1].ExistingTopicId is null);
+    }
+}
+
 SqliteWorkspace NewDb() => new(Path.Combine(root.FullName, $"{Guid.NewGuid():N}.sqlite"));
 static RevisionView View(SqliteWorkspace db, RecordKey key) =>
     RevisionGraph.Project(WorkspaceEpochs.Initial, key, db.ReadRevisions(WorkspaceEpochs.Initial));
@@ -219,4 +322,30 @@ static void Reject<T>(Action action) where T : Exception
     try { action(); }
     catch (T) { return; }
     throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+}
+
+sealed class TestSecrets : ISecretStore
+{
+    public Task<string?> GetAsync(string key) => Task.FromResult<string?>("local-test-only");
+    public Task SetAsync(string key, string value) => Task.CompletedTask;
+    public bool Remove(string key) => true;
+}
+
+sealed class AiProbeHandler(Guid existing) : HttpMessageHandler
+{
+    public string? Host { get; private set; }
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Host = request.RequestUri?.Host;
+        var payload = JsonSerializer.Serialize(new
+        {
+            points = new[]
+            {
+                new { title = "正常项", content = "正文", existingTopicId = existing },
+                new { title = "未知主题项", content = "正文", existingTopicId = Guid.NewGuid() }
+            }
+        });
+        var body = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = payload } } } });
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body) });
+    }
 }

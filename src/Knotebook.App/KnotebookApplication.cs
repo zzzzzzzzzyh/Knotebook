@@ -2,25 +2,39 @@ using Knotebook.App.Features;
 
 namespace Knotebook.App;
 
-public sealed class KnotebookApplication(TodoReferencePage todoPage) : Microsoft.Maui.Controls.Application
+public sealed class KnotebookApplication(
+    TodoPage todoPage, KnowledgePage knowledgePage, SettingsPage settingsPage, AppSync sync)
+    : Microsoft.Maui.Controls.Application
 {
     protected override Window CreateWindow(IActivationState? activationState)
     {
         var navigation = new TabbedPage();
-        navigation.Children.Add(Placeholder("知识库", "知识库与导图接入位置"));
+        navigation.Children.Add(knowledgePage);
         navigation.Children.Add(todoPage);
-        navigation.Children.Add(Placeholder("设置", "AI、存储与备份配置接入位置"));
+        navigation.Children.Add(settingsPage);
         navigation.CurrentPage = todoPage;
-        return new Window(navigation) { Title = "Knotebook" };
+        var window = new Window(navigation) { Title = "Knotebook" };
+#if WINDOWS
+        (IPlatformApplication.Current?.Services.GetService(typeof(DesktopSidebar)) as DesktopSidebar)?.Attach(window);
+#endif
+        window.Created += (_, _) =>
+        {
+            Connectivity.Current.ConnectivityChanged += OnConnectivityChanged;
+            if (AppSettings.Cloud is not null)
+                _ = sync.RunAsync();
+        };
+        window.Resumed += (_, _) =>
+        {
+            if (AppSettings.Cloud is not null)
+                _ = sync.RunAsync();
+        };
+        window.Destroying += (_, _) => Connectivity.Current.ConnectivityChanged -= OnConnectivityChanged;
+        return window;
     }
 
-    private static ContentPage Placeholder(string title, string label) => new()
+    private void OnConnectivityChanged(object? sender, ConnectivityChangedEventArgs e)
     {
-        Title = title,
-        Content = new VerticalStackLayout
-        {
-            Padding = 24,
-            Children = { new Label { Text = label } }
-        }
-    };
+        if (e.NetworkAccess == NetworkAccess.Internet && AppSettings.Cloud is not null)
+            _ = sync.RunAsync();
+    }
 }

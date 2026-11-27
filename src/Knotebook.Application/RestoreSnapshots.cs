@@ -34,7 +34,7 @@ public static class RestoreSnapshots
         return new StoredRestore(marker, bytes);
     }
 
-    private static Guid RebaseId(Guid epoch, Guid previous)
+    internal static Guid RebaseId(Guid epoch, Guid previous)
     {
         Span<byte> input = stackalloc byte[32];
         epoch.TryWriteBytes(input);

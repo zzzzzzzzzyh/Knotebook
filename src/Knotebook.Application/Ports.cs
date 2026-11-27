@@ -16,10 +16,11 @@ public interface ILocalWorkspace
     void Acknowledge(Guid epoch, IReadOnlyCollection<Guid> revisionIds);
     void StageRemoteRestore(WorkspaceEpoch marker, ReadOnlyMemory<byte> snapshot);
     IReadOnlyList<WorkspaceEpoch> ReadRestoreMarkers();
+    StoredRestore? ReadRestore(Guid epoch);
     IReadOnlyList<StoredRestore> ReadPendingRestores();
     void AcknowledgeRestore(Guid epoch);
     void ActivateRestore(Guid expectedEpoch, WorkspaceEpoch marker, ReadOnlyMemory<byte> snapshot,
-        RestoreActivation activation);
+        RestoreActivation activation, IReadOnlySet<Guid>? expectedRevisions = null);
 }
 
 public enum RestoreActivation { LocalOnly, PublishShared, ApplyShared }

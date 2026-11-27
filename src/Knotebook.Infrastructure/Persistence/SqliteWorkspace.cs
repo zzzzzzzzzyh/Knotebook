@@ -160,6 +160,15 @@ public sealed class SqliteWorkspace : ILocalWorkspace
         return ReadRestores(db, null);
     }
 
+    public StoredRestore? ReadRestore(Guid epoch)
+    {
+        using var db = Open();
+        using var query = Command(db, null, "SELECT epoch, parents, sha256, snapshot FROM restores WHERE epoch = $epoch",
+            ("$epoch", Format(epoch)));
+        using var reader = query.ExecuteReader();
+        return reader.Read() ? new StoredRestore(ReadMarker(reader), (byte[])reader.GetValue(3)) : null;
+    }
+
     public IReadOnlyList<StoredRestore> ReadPendingRestores()
     {
         using var db = Open();
@@ -183,7 +192,7 @@ public sealed class SqliteWorkspace : ILocalWorkspace
     }
 
     public void ActivateRestore(Guid expectedEpoch, WorkspaceEpoch marker, ReadOnlyMemory<byte> snapshot,
-        RestoreActivation activation)
+        RestoreActivation activation, IReadOnlySet<Guid>? expectedRevisions = null)
     {
         if (!Enum.IsDefined(activation))
             throw new ArgumentOutOfRangeException(nameof(activation));
@@ -193,6 +202,9 @@ public sealed class SqliteWorkspace : ILocalWorkspace
         using var transaction = db.BeginTransaction();
         if (marker.Id == expectedEpoch || ReadEpoch(db, transaction) != expectedEpoch ||
             (ReadPaused(db, transaction) && activation != RestoreActivation.LocalOnly))
+            throw new LocalStateChangedException();
+        if (expectedRevisions is not null && !expectedRevisions.SetEquals(Read(db, transaction,
+            "SELECT envelope FROM revisions WHERE epoch = $epoch", ("$epoch", Format(expectedEpoch))).Select(r => r.Id)))
             throw new LocalStateChangedException();
         var existing = ReadRestores(db, transaction);
         var view = WorkspaceEpochs.Project(expectedEpoch, existing.Append(marker));

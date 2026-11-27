@@ -74,6 +74,9 @@ public sealed record BackupPayload(Guid SourceEpoch, ImmutableArray<Revision> Re
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(TodoItem))]
+[JsonSerializable(typeof(Topic))]
+[JsonSerializable(typeof(SourceText))]
+[JsonSerializable(typeof(KnowledgePoint))]
 [JsonSerializable(typeof(Revision))]
 [JsonSerializable(typeof(ChangeBatch))]
 [JsonSerializable(typeof(BackupManifest))]

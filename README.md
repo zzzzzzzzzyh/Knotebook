@@ -1,34 +1,47 @@
 # Knotebook
 
-Knotebook 是面向 Windows 和 Android 的个人知识库及备忘录。当前提交是 1.0 的开发基线，包含一个可以新增、完成和恢复待办的本地参考流程。
+Knotebook 是一款面向 Windows 和 Android 的个人知识库与待办应用。你可以把学习笔记整理成导图，也可以在电脑侧栏或手机桌面上看待办、勾选完成。应用先把数据保存在本机，想跨设备使用时再配置同步。
+
+> **开发预览**：目前从源码构建。知识整理、备份和冲突处理已有自动化测试，桌面入口与第三方服务仍需在实际设备和账号上验收。
+
+## 能做什么
+
+- **整理和查找知识**：创建主题和知识点，通过导图、层级列表或全文搜索找回。可以手动录入，也可以用 DeepSeek 或 OpenAI 拆解长文、建议归类。默认可以先改好再入库，原文会保留。
+- **管理待办**：分为普通待办和可设截止日期的长期任务。完成后进入归档，还可以恢复到原列表。
+- **从桌面操作**：Windows 使用贴在屏幕右侧的可折叠侧栏，支持随登录启动。Android 使用主屏幕小组件。两端都设计了列表切换、直接勾选和手动同步。
+- **离线与同步**：断网时仍可记笔记、搜索和勾选待办。可选 OneDrive、Google Drive 或 Notion；两台设备同时改了同一条记录时，会保留两个版本供选择。
+- **把数据带走**：可以把数据导出为 `.knotebook` 备份。导入默认合并。覆盖前会展示影响范围、保留当前备份，并请你明确确认是否同步这次替换。
+
+## 开始使用
+
+1. **先用本地功能。** 打开应用即可在「知识库」创建主题和知识点，在「备忘录」新增、完成和恢复待办。本地使用无需登录。
+2. **按需开启 AI。** 在「设置」选择 DeepSeek 或 OpenAI，输入支持 Chat Completions JSON 模式的模型 ID 和自己的 API 密钥，再返回知识库选择「整理长文」。
+3. **按需开启同步。** 在两台设备上选择同一个服务，并连接同一份存储。OneDrive 需要个人账号的应用目录权限；Google Drive 需要 `drive.appdata` 权限；Notion 需要可读写的内部集成令牌，并填写已授权的数据源 ID。
+4. **添加桌面入口。** Windows 右侧入口可展开待办侧栏。Android 在启动器的组件列表中添加「Knotebook 待办」。备份与恢复入口都位于应用的「设置」。
+
+OneDrive 和 Google Drive 当前采用手动填写授权凭据的方式。配置匹配的 OAuth 客户端与刷新令牌后可自动续期，暂未提供应用内浏览器登录。API 密钥和存储凭据保存在设备的安全存储中，不进入同步数据或备份。
+
+## 从源码构建
+
+安装 .NET 10 SDK 和 .NET MAUI 工作负载。Android 还需要 Android SDK 和 Java SDK。Windows 需要匹配的 Windows App SDK 运行时，也可以构建自包含的 Windows 版本。
+
+```powershell
+dotnet workload install maui
+dotnet run --project tests/Knotebook.Foundation.Tests
+dotnet build src/Knotebook.App -f net10.0-android -p:EmbedAssembliesIntoApk=true
+dotnet build src/Knotebook.App -f net10.0-windows10.0.19041.0 -p:WindowsAppSDKSelfContained=true
+```
+
+Android SDK 或 Java SDK 安装在非默认位置时，可分别传入 `-p:AndroidSdkDirectory=...` 和 `-p:JavaSdkDirectory=...`。
+
+自动化验收无需申请线上账号，使用临时 SQLite、模拟 AI 和内存云端测试待办归档、知识点原文、备份回读和双端冲突处理。真实账号的授权、读写和续期，以及 Windows 侧栏、自启和 Android 组件的冷启动交互，应在目标环境单独验收。
 
 ## 项目结构
 
-- `src/Knotebook.Core`：数据模型、版本关系、冲突解决、恢复世代及共享数据格式。
-- `src/Knotebook.Application`：用例和接口。主应用、侧栏和组件通过这里访问同一套本地逻辑。
-- `src/Knotebook.Infrastructure`：SQLite 迁移、事务和待上传队列。开发环境提供内存存储和本地 AI 假实现。
-- `src/Knotebook.App`：.NET MAUI 启动、依赖注入、Windows 和 Android 入口以及本地待办参考界面。
-- `tests/Knotebook.Foundation.Tests`：使用临时 SQLite 数据库运行验收用例，不需要外部账户。
-- `validation`：早期 Android 桌面组件原型。它使用独立应用 ID 和测试数据。
+- [Knotebook.Core](src/Knotebook.Core) 定义数据模型、版本规则和备份协议。
+- [Knotebook.Application](src/Knotebook.Application) 实现知识、待办、同步和备份用例。
+- [Knotebook.Infrastructure](src/Knotebook.Infrastructure) 实现 SQLite、备份文件和第三方服务适配器。
+- [Knotebook.App](src/Knotebook.App) 提供 MAUI 界面和 Windows、Android 的原生入口。
+- [tests](tests) 存放基础验收用例，[validation](validation) 保留独立的小组件原型。
 
-## 构建和自测
-
-安装 .NET 10 SDK 与 MAUI 工作负载。Android 构建还需 Android SDK 和 Java SDK；非默认路径可通过 `AndroidSdkDirectory` 与 `JavaSdkDirectory` 属性指定。
-
-```powershell
-dotnet run --project tests/Knotebook.Foundation.Tests
-dotnet build src/Knotebook.App -f net10.0-android -p:EmbedAssembliesIntoApk=true
-dotnet build src/Knotebook.App -f net10.0-windows10.0.19041.0
-```
-
-在应用里新增一条待办，点完成，再从已归档状态恢复。重新打开应用后，待办应仍在。基础验收还覆盖乱序和重复变更、两端冲突、无效批次回滚、覆盖恢复和旧修改保留。
-
-## DS 接入边界
-
-实现功能前从分工计划选择一个工作包。知识库和备忘录页面放在 `App/Features`，共享业务行为走 `Application`，系统入口进对应平台目录。AI 和三家云存储分别实现自己的适配器，当前尚未接入真实账号。平台侧栏、自启、小组件和备份界面也在后续工作包。
-
-- 共享实体、公开接口、数据库迁移、同步协议及恢复规则由框架负责人维护。需要改变时先记录影响范围。
-- 保存时要交回所编辑的版本 ID。AI 入库等多条记录的写入通过 `AppendLocalBatch` 一次提交。接收远端变更或合并本地导入时，按批次验证和持久化。上传单条变更使用 `ChangeBatch.ForRevision` 获得稳定批次 ID；仅在远端确认持久化后确认上传。出现并发时保留各自的完整版本，由用户选择。
-- 同步编排先检查暂停状态，并确认远端当前世代，再读当前世代的待上传记录。共享替换时先发布完整且有校验值的快照及恢复标记，再同步新世代的后续修改。旧世代的未上传数据保留用于本地找回。
-- 备份导入默认合并。覆盖前先展示范围并保存当前备份；明确选择同步替换后才允许调用共享发布流程。仅本机覆盖会暂停同步。
-- 凭据走 `ISecretStore`，与业务数据库、同步数据和备份分开。假实现仅供调试，MCP 留待后续版本。
+开发时，页面和桌面入口通过共享用例读写数据。保存带上编辑时的版本 ID，多记录写入用 `AppendLocalBatch`，同步上传用 `ChangeBatch.ForRevision` 生成稳定批次。修改公共接口、数据库迁移、共享协议或恢复规则时，先核对双端影响。MCP 计划留到后续版本。

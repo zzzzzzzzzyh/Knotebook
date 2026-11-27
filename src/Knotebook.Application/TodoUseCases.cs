@@ -10,6 +10,7 @@ public interface ITodoUseCases
 {
     TodoRow Create(TodoKind kind, string title, DateOnly? dueDate = null);
     IReadOnlyList<TodoRow> Read();
+    void Edit(Guid id, Guid expectedRevision, string title, DateOnly? dueDate);
     void SetCompleted(Guid id, Guid expectedRevision, bool completed);
 }
 
@@ -37,17 +38,30 @@ public sealed class TodoUseCases(ILocalWorkspace workspace, TimeProvider clock) 
 
     public void SetCompleted(Guid id, Guid expectedRevision, bool completed)
     {
-        var epoch = workspace.ReadActiveEpoch();
-        var key = new RecordKey(RecordKind.Todo, id);
-        var revisions = workspace.ReadRevisions(epoch, RecordKind.Todo);
-        var view = RevisionGraph.Project(epoch, key, revisions);
-        if (view.Heads is not [var head] || head.Id != expectedRevision || head.IsDeletion || view.Pending.Length > 0)
-            throw new LocalStateChangedException();
+        var head = Editable(id, expectedRevision);
         var current = Decode(head);
         if (current.IsArchived == completed)
             return;
-        workspace.AppendLocal(NewRevision(epoch,
+        workspace.AppendLocal(NewRevision(head.Epoch,
             current with { CompletedAt = completed ? clock.GetUtcNow() : null }, [head.Id]));
+    }
+
+    public void Edit(Guid id, Guid expectedRevision, string title, DateOnly? dueDate)
+    {
+        var head = Editable(id, expectedRevision);
+        var item = Decode(head);
+        var update = TodoItem.Create(id, item.Kind, title, dueDate) with { CompletedAt = item.CompletedAt };
+        workspace.AppendLocal(NewRevision(head.Epoch, update, [head.Id]));
+    }
+
+    private Revision Editable(Guid id, Guid expectedRevision)
+    {
+        var epoch = workspace.ReadActiveEpoch();
+        var key = new RecordKey(RecordKind.Todo, id);
+        var view = RevisionGraph.Project(epoch, key, workspace.ReadRevisions(epoch, RecordKind.Todo));
+        if (view.Heads is not [var head] || head.Id != expectedRevision || head.IsDeletion || !view.Pending.IsEmpty)
+            throw new LocalStateChangedException();
+        return head;
     }
 
     private Revision NewRevision(Guid epoch, TodoItem item, ImmutableArray<Guid> parents) =>
