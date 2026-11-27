@@ -31,7 +31,12 @@ jobs:
         shell: pwsh
         run: |
           $publishDir = Join-Path $env:RUNNER_TEMP 'knotebook-win'
-          dotnet publish src/Knotebook.App -c Release -f net10.0-windows10.0.19041.0 -p:RuntimeIdentifier=win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o $publishDir
+          $appProject = 'src/Knotebook.App/Knotebook.App.csproj'
+          $windowsFramework = 'net10.0-windows10.0.19041.0'
+          [xml]$projectXml = Get-Content -LiteralPath $appProject -Raw
+          $projectXml.SelectSingleNode('/Project/PropertyGroup/TargetFrameworks').InnerText = $windowsFramework
+          $projectXml.Save((Resolve-Path -LiteralPath $appProject).Path)
+          dotnet publish $appProject -c Release -f $windowsFramework -p:RuntimeIdentifier=win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o $publishDir
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (!(Test-Path (Join-Path $publishDir 'Knotebook.App.exe'))) { throw 'Published executable missing' }
           tar.exe -a -cf Knotebook-0.1.0-windows-x64.zip -C $publishDir .
