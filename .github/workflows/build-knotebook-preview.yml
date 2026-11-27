@@ -1,0 +1,88 @@
+name: Build Knotebook preview
+on:
+  push:
+    branches: [release/v0.1.0-build]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-x64, android]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3e33b4647a76a19730ca1291a6a1878048971875
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install MAUI
+        run: dotnet workload install maui
+      - name: Run foundation tests
+        if: matrix.platform == 'windows-x64'
+        run: dotnet run --project tests/Knotebook.Foundation.Tests -c Release
+      - name: Package Windows
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          $publishDir = Join-Path $env:RUNNER_TEMP 'knotebook-win'
+          dotnet publish src/Knotebook.App -c Release -f net10.0-windows10.0.19041.0 -p:RuntimeIdentifier=win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o $publishDir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path (Join-Path $publishDir 'Knotebook.App.exe'))) { throw 'Published executable missing' }
+          tar.exe -a -cf Knotebook-0.1.0-windows-x64.zip -C $publishDir .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package Android
+        if: matrix.platform == 'android'
+        shell: pwsh
+        run: |
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          $publishDir = Join-Path $env:RUNNER_TEMP 'knotebook-android'
+          dotnet publish src/Knotebook.App -c Release -f net10.0-android -p:AndroidPackageFormats=apk -p:EmbedAssembliesIntoApk=true "-p:JavaSdkDirectory=$env:JAVA_HOME" "-p:AndroidSdkDirectory=$env:ANDROID_HOME" -o $publishDir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $apk = Get-ChildItem $publishDir -Filter '*-Signed.apk' | Select-Object -First 1
+          if (!$apk) { throw 'Signed APK missing' }
+          $apkSigner = Get-ChildItem (Join-Path $env:ANDROID_HOME 'build-tools') -Filter apksigner.bat -Recurse | Select-Object -Last 1
+          if (!$apkSigner) { throw 'apksigner missing' }
+          & $apkSigner.FullName verify $apk.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item $apk.FullName Knotebook-0.1.0-android-preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            Knotebook-0.1.0-*.zip
+            Knotebook-0.1.0-*.apk
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum Knotebook-0.1.0-windows-x64.zip Knotebook-0.1.0-android-preview.apk > SHA256SUMS.txt
+          cat > release-notes.md <<'EOF'
+          Knotebook 0.1.0 development preview for Windows and Android.
+
+          - Windows x64: extract the ZIP and launch `Knotebook.App.exe` from the extracted folder.
+          - Android: install the preview APK. It is debug-signed for testing. A future build signed with a different key may require uninstalling this build first. Export a backup before uninstalling.
+
+          Foundation tests pass. Platform integration and live third-party services are still pending device and account validation.
+          EOF
+          gh release create v0.1.0 --target 3e33b4647a76a19730ca1291a6a1878048971875 --title "Knotebook 0.1.0 Preview" --prerelease --notes-file release-notes.md Knotebook-0.1.0-windows-x64.zip Knotebook-0.1.0-android-preview.apk SHA256SUMS.txt
