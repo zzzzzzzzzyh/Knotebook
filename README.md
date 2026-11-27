@@ -21,57 +21,11 @@ Knotebook 是一款面向 Windows 和 Android 的个人知识导图与待办应�
 
 OneDrive 和 Google Drive 当前采用手动填写授权凭据的方式。配置匹配的 OAuth 客户端与刷新令牌后可自动续期，暂未提供应用内浏览器登录。API 密钥和存储凭据保存在设备的安全存储中，不进入同步数据或备份。
 
-## 架构与功能流程
+## 整体架构
 
-### 整体架构
+![Knotebook 整体架构图。主应用和桌面待办共用业务逻辑，连接本机 SQLite、AI 整理、本地备份和同步服务。同步服务独立连接可选的在线存储。](docs/assets/knotebook-architecture.png)
 
-主界面、Windows 侧栏和 Android 小组件都通过同一套业务逻辑读写本机数据。AI 与网盘是按需开启的接入项。
-
-```mermaid
-flowchart TB
-    APP["Windows / Android 主界面"] --> USE["Knotebook 共享业务逻辑"]
-    WIDGET["Windows 侧栏 / Android 桌面组件"] --> USE
-    USE --> DB[("本机 SQLite · 知识、待办与待同步记录")]
-    USE --> AI["AI 整理 · DeepSeek / OpenAI"]
-    USE --> BACKUP["本地备份 · .knotebook 文件"]
-    USE --> SYNC["同步 · 版本比较与冲突处理"]
-    SYNC <--> DB
-    SYNC <-->|读取和写入独立变更| CLOUD["在线存储 · OneDrive / Google Drive / Notion 三选一"]
-```
-
-### 从长文到知识导图
-
-默认流程是先预览、再入库。手动创建知识点无需 AI，也可以离线进行。
-
-```mermaid
-flowchart TD
-    START["粘贴长文"] --> DRAFT["保存原文草稿"]
-    DRAFT --> REQUEST["DeepSeek 或 OpenAI 拆解知识点并建议主题"]
-    REQUEST --> OK{"整理成功？"}
-    OK -->|否| RETAIN["保留草稿，可重试或手动整理"]
-    OK -->|是| MODE{"已开启自动入库？"}
-    MODE -->|否 · 默认| REVIEW["预览，调整内容与主题，确认要保存的知识点"]
-    MODE -->|是| SAVE["入库并保留原文"]
-    REVIEW --> SAVE
-    SAVE --> FIND["从导图、层级列表或搜索打开知识点"]
-```
-
-### 离线编辑到双端同步
-
-例如，电脑和手机都从同一个版本开始改一条笔记。重新联网后，两份修改会作为独立版本保留，由你选择最终内容。
-
-```mermaid
-flowchart TD
-    EDIT["新增或修改笔记、待办"] --> LOCAL["先保存在本机，加入待同步队列"]
-    LOCAL --> TRIGGER["联网后触发同步，或在应用中手动同步"]
-    TRIGGER --> EXCHANGE["与已配置的在线存储交换独立变更"]
-    EXCHANGE --> CHECK{"同一条记录出现并发改动？"}
-    CHECK -->|否| APPLY["采用可用的新版本"]
-    CHECK -->|是| KEEP["保留两版，在设置中选择保留版本"]
-    KEEP --> RESOLVE["记录选择结果，下一次同步时传给另一端"]
-    APPLY --> DONE["另一端同步后看到相同结果"]
-    RESOLVE --> DONE
-```
+知识和待办先存入各设备的本机 SQLite。开启同步后，Knotebook 交换变更、比较版本和处理冲突，在线存储负责保存同步数据。
 
 ## 从源码构建
 
